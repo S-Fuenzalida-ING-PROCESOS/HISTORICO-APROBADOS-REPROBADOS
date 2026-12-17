@@ -221,8 +221,69 @@ function prepararEntradas_(ss, drive) {
   var carpeta = leerCarpeta_(cfg, drive);
   var noEq = leerNoEquivalentes_(ss);
   var manuales = leerTabla_(ss, H2.MAN, { ORIGEN: ['CODIGO_ORIGEN'], VIGENTE: ['CODIGO_VIGENTE'], OBS: ['OBSERVACION'] }, ['ORIGEN', 'VIGENTE']);
-  var der = derivarEquivalencias({ hojas: carpeta.catalogo, cfg: cfg, noEquiv: noEq, manuales: manuales });
-  return { cfg: cfg, carpeta: carpeta, der: der };
+  var nrc = leerNRC_(ss);
+  var der = derivarEquivalencias({ hojas: carpeta.catalogo, cfg: cfg, noEquiv: noEq, manuales: manuales,
+    paresLC: paresListaCruzada_(nrc, cfg) });
+  return { cfg: cfg, carpeta: carpeta, der: der, nrc: nrc };
+}
+
+/**
+ * Lee la hoja NRC (reporte UG201 de Banner, 33 columnas y una fila por horario/sala).
+ * Para no cargar las ~1,5 millones de celdas del reporte, solo se leen las columnas que usa el motor.
+ */
+function leerNRC_(ss) {
+  var sh = ss.getSheetByName(H2.NRC);
+  if (!sh || sh.getLastRow() < 2) return [];
+  var nf = sh.getLastRow(), nc = sh.getLastColumn();
+  var cab = sh.getRange(1, 1, Math.min(30, nf), nc).getValues();
+  var filaHdr = -1, cols = {};
+  for (var i = 0; i < cab.length && filaHdr < 0; i++) {
+    var keys = cab[i].map(headerKey_), m = {};
+    Object.keys(ALIAS.NRC).forEach(function (campo) {
+      for (var a = 0; a < ALIAS.NRC[campo].length; a++) {
+        var j = keys.indexOf(headerKey_(ALIAS.NRC[campo][a]));
+        if (j >= 0) { m[campo] = j; break; }
+      }
+    });
+    if (['PERIODO', 'NRC', 'MATERIA', 'CURSO'].every(function (c) { return m[c] !== undefined; })) { filaHdr = i; cols = m; }
+  }
+  if (filaHdr < 0) throw new Error('La hoja NRC no tiene la estructura del reporte UG201 (faltan PERIODO, NRC, MATERIA o CURSO en el encabezado).');
+  var n = nf - filaHdr - 1;
+  if (n <= 0) return [];
+  var datos = {};
+  Object.keys(cols).forEach(function (campo) {
+    datos[campo] = sh.getRange(filaHdr + 2, cols[campo] + 1, n, 1).getValues();
+  });
+  var out = [];
+  for (var r = 0; r < n; r++) {
+    var o = {};
+    Object.keys(cols).forEach(function (campo) { o[campo] = datos[campo][r][0]; });
+    if (txt_(o.PERIODO) || txt_(o.NRC)) out.push(o);
+  }
+  return out;
+}
+
+/** Pares de códigos que se dictaron en una misma lista cruzada: {'A|B': 'periodo LC'} (primera vez que ocurrió). */
+function paresListaCruzada_(nrc, cfg) {
+  var escuelas = txt_(cfg.escuela || '').toUpperCase().split(/[,; ]+/).filter(String);
+  var grupos = {};
+  nrc.forEach(function (r) {
+    var lc = txt_(r.LC).toUpperCase();
+    if (!lc) return;
+    if (escuelas.length && r.ESCUELA !== undefined && escuelas.indexOf(txt_(r.ESCUELA).toUpperCase()) < 0) return;
+    var per = normPeriodo_(r.PERIODO), cod = normCodigo_(txt_(r.MATERIA) + normCurso_(r.CURSO));
+    var k = per + '|' + lc;
+    (grupos[k] = grupos[k] || {})[cod] = true;
+  });
+  var pares = {};
+  Object.keys(grupos).sort().forEach(function (k) {
+    var cods = Object.keys(grupos[k]);
+    var etiqueta = k.replace('|', ' ');
+    for (var i = 0; i < cods.length; i++) for (var j = 0; j < cods.length; j++) {
+      if (i !== j && !pares[cods[i] + '|' + cods[j]]) pares[cods[i] + '|' + cods[j]] = etiqueta;
+    }
+  });
+  return pares;
 }
 
 function ejecutarV2_(ss, drive, soloEquiv) {
@@ -244,7 +305,7 @@ function ejecutarV2_(ss, drive, soloEquiv) {
   escribir_(ss, H2.MAESTRO, [der.maestroHdr].concat(der.maestro));
   if (soloEquiv) return;
 
-  var nrc = leerTabla_(ss, H2.NRC, ALIAS.NRC, ['PERIODO', 'NRC', 'MATERIA', 'CURSO']);
+  var nrc = e.nrc;
   var excep = leerTabla_(ss, H2.EXCEP, ALIAS.EXCEP, ['PERIODO', 'NRC', 'VIGENTE']);
   var anterior = leerAnterior_(ss);
   var previa = leerBaseAnterior_(ss);
@@ -655,7 +716,11 @@ var HOJAS_ENTRADA = [
     }));
   } },
   { nombre: 'EXCEPCIONES', filas: [['PERIODO', 'NRC', 'CODIGO_ORIGEN', 'CODIGO_VIGENTE', 'OBSERVACION']] },
-  { nombre: 'NRC', filas: [['PERIODO', 'ESCUELA', 'NRC', 'LISTA CRUZADA', 'MATERIA', 'CURSO', 'SECC.', 'TITULO', 'INSCRITOS', 'CALIFICABLE']] }
+  // Estructura del reporte UG201 de Banner (Consolidado NRC), tal como se descarga
+  { nombre: 'NRC', filas: [['N°', 'PERIODO', 'ESCUELA', 'NRC', 'CONECTOR  LIGA', 'LISTA CRUZADA', 'MATERIA', 'CURSO', 'SECC.',
+    'CALIFICABLE', 'TITULO', 'STATUS', 'P/P', 'CREDITO', 'ESCALA CALIFICACION', 'CAMPUS', 'LUNES', 'MARTES', 'MIERCOLES',
+    'JUEVES', 'VIERNES', 'SABADO', 'INICIO', 'FIN', 'SALA', 'TIPO', 'RUT PROFESOR', 'PROFESOR', 'CUPOS', 'INSCRITOS',
+    '% INSCRITOS / CUPOS', 'CAPACIDAD SALA', '% OCUPACION SALA']] }
 ];
 
 /** Crea las hojas de entrada que falten y la hoja INSTRUCCIONES. Devuelve los nombres creados. */
@@ -711,7 +776,7 @@ function contenidoInstrucciones_() {
     ['S', '3. PUESTA EN MARCHA (una sola vez)', ''],
     ['P', 'Paso 1', 'Crear una carpeta en Drive y subir el UG206 consolidado y el consolidado de catálogos. Deben quedar como Google Sheets: active en Drive «Configuración → Convertir archivos subidos al formato de Google» o use el menú «Convertir Excel de la carpeta a Google Sheets» (requiere activar el servicio «Drive API» en Apps Script → Servicios).'],
     ['P', 'Paso 2', 'En la hoja CONFIG, escribir el ID o la URL de la carpeta en «ID CARPETA». Revisar los demás parámetros (sección 8).'],
-    ['P', 'Paso 3', 'Pegar el Consolidado NRC (hoja BBDD del archivo «Consolidado NRC») en la hoja NRC, desde la celda A1 con sus encabezados.'],
+    ['P', 'Paso 3', 'Pegar en la hoja NRC el reporte UG201 de Banner (Consolidado NRC, hoja BBDD) completo, tal como se descarga: todas sus columnas, desde la celda A1 y con encabezados. Las filas de título del reporte, si las trae, no molestan. La hoja HIST PROFES no se necesita.'],
     ['P', 'Paso 4', 'Revisar la hoja NO_EQUIVALENTES (viene con los pares conocidos).'],
     ['P', 'Paso 5', 'Recomendado: en Extensiones → Apps Script → Servicios (+), agregar «Google Sheets API». Con él, el formato de las vistas CURSOS (celdas «NO SE DICTA EN PERIODO» combinadas) se genera en segundos; sin él funciona igual, pero más lento.'],
     ['P', 'Paso 6', 'Menú «Aprobados/Reprobados v2 → Actualizar todo». La primera vez Google pedirá autorizar el acceso a Drive y a esta planilla.'],
@@ -720,7 +785,7 @@ function contenidoInstrucciones_() {
 
     ['S', '4. RUTINA CADA VEZ QUE SE CIERRA UN PERIODO', ''],
     ['P', 'Paso 1', 'Descargar el UG206 consolidado actualizado (incluye el periodo nuevo) y reemplazar el archivo de la carpeta. Debe quedar un solo archivo UG206; si hay más de uno, el motor lo advierte.'],
-    ['P', 'Paso 2', 'Reemplazar el contenido de la hoja NRC con el Consolidado NRC actualizado.'],
+    ['P', 'Paso 2', 'Reemplazar el contenido de la hoja NRC con el reporte UG201 (Consolidado NRC) actualizado, completo y con la misma estructura de Banner.'],
     ['P', 'Paso 3', 'Si hubo cambios de catálogo u homologaciones, actualizar el consolidado de catálogos en la carpeta.'],
     ['P', 'Paso 4', 'Ejecutar «Actualizar todo».'],
     ['P', 'Paso 5', 'Revisar REVISION: el motor detecta los periodos incorporados desde la corrida anterior (PERIODO_NUEVO) y alerta los códigos de esos periodos que no están en catálogos ni homologaciones.'],
@@ -749,7 +814,7 @@ function contenidoInstrucciones_() {
     ['F', 'NO_EQUIVALENTES', 'Pares de códigos que el catálogo homologa pero que NO son el mismo curso académico. Una fila por par; se aceptan varios códigos separados por «/». Ejemplo: ING2201 | ING2206 | Probabilidades y Estadística ≠ Estadística Aplicada. Revisar también la sección «Homologaciones combinadas» de CONFLICTOS.'],
     ['F', 'EQUIVALENCIAS_MANUALES', 'Equivalencias que no están en las homologaciones del catálogo. Una fila por código: CODIGO_ORIGEN (el que se suma) → CODIGO_VIGENTE (bajo el que se reporta). Sirve para: (1) códigos que el catálogo no tiene, p. ej. Plan 2011 (ING2111 → ING2101); (2) resolver CONFLICTOS (ICI3010 → ICI6010); (3) unir dos cursos vigentes que son el mismo curso académico (IOC3205 → IOC3103): el ORIGEN deja de aparecer como fila propia y su historia se suma al VIGENTE. Si una equivalencia es permanente, lo ideal es llevarla también al consolidado de catálogos.'],
     ['F', 'EXCEPCIONES', 'Asigna una sección puntual (PERIODO + NRC, opcionalmente CODIGO_ORIGEN) a un código vigente. Úsela cuando la regla depende de la sección (p. ej. Proyecto Civil repartido entre menciones).'],
-    ['F', 'NRC', 'Consolidado NRC. Se usa para listas cruzadas de electivos y para detectar secciones faltantes en UG206. Reemplazarlo completo en cada actualización.'],
+    ['F', 'NRC', 'Reporte UG201 de Banner (Consolidado NRC), con su estructura original de 33 columnas (N°, PERIODO, ESCUELA, NRC, CONECTOR LIGA, LISTA CRUZADA, MATERIA, CURSO, SECC., CALIFICABLE, TITULO, … CUPOS, INSCRITOS…). El motor solo usa PERIODO, ESCUELA, NRC, LISTA CRUZADA, MATERIA, CURSO, SECC., CALIFICABLE, TITULO e INSCRITOS; las demás columnas se ignoran y pueden quedar. Se usa para: (1) confirmar que dos cursos vigentes homologados son el mismo curso (si se dictan en lista cruzada se reportan juntos); (2) asignar electivos por lista cruzada; (3) detectar secciones faltantes en UG206. Reemplazarlo completo en cada actualización.'],
     ['F', 'AREAS', 'Área de cada curso (CODIGO vigente, NOMBRE → AREA; el NOMBRE es referencial y se completa solo si está vacío), usada en la columna ÁREA de las vistas CURSOS y en RESULTADOS. Se crea con la clasificación del histórico original. Si aparece un curso sin área, el motor agrega una fila «SUGERIDA AUTOMÁTICAMENTE (revisar)» (tomada de un código equivalente o de la materia) y lo alerta en REVISION: corrija el área si corresponde y borre la palabra SUGERIDA de la observación. Para cambiar el área de un curso, edite esta hoja y vuelva a ejecutar.'],
     ['', '', ''],
 
@@ -779,7 +844,7 @@ function contenidoInstrucciones_() {
     ['P', '3. PROPIO', 'El código ya es un código vigente del MAESTRO.'],
     ['P', '4. LISTA_CRUZADA', 'Solo para electivos (patrón en CONFIG): se usa el único curso vigente de su lista cruzada en el Consolidado NRC.'],
     ['P', '5. SIN_REGLA', 'Se conserva el código original y no aparece en las vistas CURSOS.'],
-    ['P', 'Derivación', 'Se vinculan los códigos de una misma fila de las hojas de homologación y los citados en las columnas «Homologación…» de los catálogos, menos los pares de NO_EQUIVALENTES. Dos códigos vigentes vinculados con el mismo título son el mismo curso (manda el que continúa en el plan siguiente). Un código antiguo va al curso vigente que alcanza por la cadena de homologaciones; si alcanza varios, se desempata por título idéntico y, si no es posible, queda en CONFLICTOS.'],
+    ['P', 'Derivación', 'Se vinculan los códigos de una misma fila de las hojas de homologación y los citados en las columnas «Homologación…» de los catálogos, menos los pares de NO_EQUIVALENTES. Dos códigos vigentes vinculados por homologación son el mismo curso (tasa conjunta) si además se dictaron en lista cruzada según el Consolidado NRC, o si tienen el mismo título; se reporta bajo el que continúa en el plan siguiente. Un código antiguo va al curso vigente que alcanza por la cadena de homologaciones; si alcanza varios, se desempata por título idéntico, luego por lista cruzada y, si no es posible, queda en CONFLICTOS.'],
     ['P', 'Porcentajes', '% aprobados = aprobados / (aprobados + reprobados).'],
     ['', '', ''],
     ['S', '10. PROBLEMAS FRECUENTES', ''],
@@ -1001,13 +1066,15 @@ var AREAS_POR_DEFECTO = [
  *
  *  Resolución:
  *    1. Cursos de referencia = catálogo del plan de referencia (CONFIG).
- *    2. Si dos cursos de referencia están vinculados y tienen el mismo título,
- *       son un mismo curso (p. ej. ICA4130 e ICQ3101, ambos «Balances de
- *       Materia y Energía»). Código vigente: el que continúa en el plan
+ *    2. Si dos cursos de referencia están vinculados por homologación y además
+ *       se dictan en lista cruzada (Consolidado NRC) o tienen el mismo título,
+ *       son un mismo curso con distinto código (p. ej. ICA4230 e ICQ4202) y su
+ *       tasa es la conjunta. Código vigente: el que continúa en el plan
  *       siguiente; si empatan, el de plan más reciente y luego orden alfabético.
  *    3. Cada código antiguo se asigna al curso de referencia que alcanza
  *       recorriendo vínculos solo a través de códigos antiguos. Si alcanza
- *       más de uno, se desempata por título idéntico; si persiste la
+ *       más de uno, se desempata por título idéntico y luego por lista
+ *       cruzada; si persiste la
  *       ambigüedad, queda en CONFLICTOS para que se resuelva a mano.
  *    4. Los grupos que no llegan a ningún curso de referencia forman cursos
  *       «NO VIGENTE» (planes anteriores) o «PLAN SIGUIENTE» (cursos nuevos).
@@ -1096,6 +1163,7 @@ function leerHomologacion_(matriz, nombre) {
  *   inp.cfg          {planReferencia, planSiguiente, catalogosHistoricos:[...], hojasHomologacion:[...]}
  *   inp.noEquiv      [[codigosA, codigosB, descripcion], ...]
  *   inp.manuales     [{ORIGEN, VIGENTE, OBS}]  equivalencias forzadas (opcional)
+ *   inp.paresLC      {'A|B': 'periodo LC'}  códigos dictados en una misma lista cruzada (opcional)
  */
 function derivarEquivalencias(inp) {
   var cfg = inp.cfg;
@@ -1213,14 +1281,25 @@ function derivarEquivalencias(inp) {
     var o = normCodigo_(m.ORIGEN), v = normCodigo_(m.VIGENTE);
     if (o && v && o !== v) manuales[o] = v;
   });
-  var aliasTraza = [];
+  // Pares de códigos dictados en una misma lista cruzada (Consolidado NRC): 'A|B' -> 'periodo LC'
+  var paresLC = inp.paresLC || {};
+  function enLC(a, b) { return paresLC[a + '|' + b] || paresLC[b + '|' + a] || ''; }
+
+  // Paso 2: dos cursos vigentes vinculados por homologación son el mismo curso si
+  //   (a) además se dictan en lista cruzada (son el mismo curso con distinto código), o
+  //   (b) tienen exactamente el mismo título.
+  var aliasTraza = [], motivoAlias = {};
   refCods.forEach(function (r) {
     alcanzaRef(r).forEach(function (r2) {
-      if (r2 <= r) return;
-      if (comparten(r, r2) && !excluidos[r + '|' + r2]) {
-        parRef[f_(r)] = f_(r2);
-        aliasTraza.push([r, r2]);
-      }
+      if (r2 <= r || excluidos[r + '|' + r2]) return;
+      var lc = enLC(r, r2), mot = '';
+      if (lc) mot = 'homologado con ' + '%OTRO%' + ' y dictado en lista cruzada (' + lc + ')';
+      else if (comparten(r, r2)) mot = 'homologado con ' + '%OTRO%' + ' y con el mismo título';
+      if (!mot) return;
+      parRef[f_(r)] = f_(r2);
+      aliasTraza.push([r, r2, lc ? 'LISTA CRUZADA ' + lc : 'TITULO']);
+      motivoAlias[r] = motivoAlias[r] || mot.replace('%OTRO%', r2);
+      motivoAlias[r2] = motivoAlias[r2] || mot.replace('%OTRO%', r);
     });
   });
   // Equivalencias manuales entre dos cursos vigentes (p. ej. IOC3205 → IOC3103): se unen en un solo curso
@@ -1248,8 +1327,9 @@ function derivarEquivalencias(inp) {
     if (vigenteDeRef[r] !== r && manualRef[r]) {
       equiv.push([r, vigenteDeRef[r], 'MANUAL', 'Hoja EQUIVALENCIAS_MANUALES (dos cursos vigentes unidos en uno)']);
     } else if (vigenteDeRef[r] !== r) {
-      equiv.push([r, vigenteDeRef[r], 'MISMO CURSO EN PLAN DE REFERENCIA',
-        'Mismo título que ' + vigenteDeRef[r] + '; ' + vigenteDeRef[r] + (SIG[vigenteDeRef[r]] ? ' continúa en ' + cfg.planSiguiente : ' es el más reciente')]);
+      var mot = motivoAlias[r] || '';
+      equiv.push([r, vigenteDeRef[r], /lista cruzada/.test(mot) ? 'MISMO CURSO (HOMOLOGACION + LISTA CRUZADA)' : 'MISMO CURSO (HOMOLOGACION + TITULO)',
+        'Vigentes ambos: ' + mot + '. Se reporta como ' + vigenteDeRef[r] + (SIG[vigenteDeRef[r]] ? ' (continúa en ' + cfg.planSiguiente + ')' : ' (el más reciente)')]);
     }
     asignado[r] = vigenteDeRef[r];
   });
@@ -1272,9 +1352,15 @@ function derivarEquivalencias(inp) {
       var porTitulo = g.filter(function (v) {
         return comparten(c, v) || grupoRef[f_(v)].some(function (r) { return comparten(c, r); });
       });
+      var porLC = g.filter(function (v) {
+        return grupoRef[f_(v)].some(function (r) { return enLC(c, r); });
+      });
       if (porTitulo.length === 1) {
         asignado[c] = porTitulo[0];
         equiv.push([c, porTitulo[0], 'HOMOLOGACION + TITULO', 'Vinculado a ' + g.join(', ') + '; se eligió por título idéntico']);
+      } else if (porLC.length === 1) {
+        asignado[c] = porLC[0];
+        equiv.push([c, porLC[0], 'HOMOLOGACION + LISTA CRUZADA', 'Vinculado a ' + g.join(', ') + '; se eligió porque se dictó en lista cruzada con ' + porLC[0]]);
       } else {
         conflictos.push([c, tituloDe(c), g.join(' / '), g.map(tituloDe).join(' / '),
           'Vinculado a más de un curso vigente. Resolver con EQUIVALENCIAS_MANUALES o NO_EQUIVALENTES']);

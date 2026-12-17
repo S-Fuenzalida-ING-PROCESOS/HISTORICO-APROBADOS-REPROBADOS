@@ -747,7 +747,7 @@ function contenidoInstrucciones_() {
     ['H', 'Hoja', 'Cuándo y cómo usarla'],
     ['F', 'CONFIG', 'Parámetros de la ejecución (sección 8). Al cambiar de plan de referencia (p. ej. a PE2027), actualizar «PLAN DE REFERENCIA» y «PLAN SIGUIENTE».'],
     ['F', 'NO_EQUIVALENTES', 'Pares de códigos que el catálogo homologa pero que NO son el mismo curso académico. Una fila por par; se aceptan varios códigos separados por «/». Ejemplo: ING2201 | ING2206 | Probabilidades y Estadística ≠ Estadística Aplicada. Revisar también la sección «Homologaciones combinadas» de CONFLICTOS.'],
-    ['F', 'EQUIVALENCIAS_MANUALES', 'Fuerza que un código antiguo se sume a un código vigente. Úsela solo para resolver CONFLICTOS o para códigos que el catálogo no tiene (p. ej. Plan 2011). Lo ideal es corregir el catálogo y vaciar esta hoja.'],
+    ['F', 'EQUIVALENCIAS_MANUALES', 'Equivalencias que no están en las homologaciones del catálogo. Una fila por código: CODIGO_ORIGEN (el que se suma) → CODIGO_VIGENTE (bajo el que se reporta). Sirve para: (1) códigos que el catálogo no tiene, p. ej. Plan 2011 (ING2111 → ING2101); (2) resolver CONFLICTOS (ICI3010 → ICI6010); (3) unir dos cursos vigentes que son el mismo curso académico (IOC3205 → IOC3103): el ORIGEN deja de aparecer como fila propia y su historia se suma al VIGENTE. Si una equivalencia es permanente, lo ideal es llevarla también al consolidado de catálogos.'],
     ['F', 'EXCEPCIONES', 'Asigna una sección puntual (PERIODO + NRC, opcionalmente CODIGO_ORIGEN) a un código vigente. Úsela cuando la regla depende de la sección (p. ej. Proyecto Civil repartido entre menciones).'],
     ['F', 'NRC', 'Consolidado NRC. Se usa para listas cruzadas de electivos y para detectar secciones faltantes en UG206. Reemplazarlo completo en cada actualización.'],
     ['F', 'AREAS', 'Área de cada curso (CODIGO vigente, NOMBRE → AREA; el NOMBRE es referencial y se completa solo si está vacío), usada en la columna ÁREA de las vistas CURSOS y en RESULTADOS. Se crea con la clasificación del histórico original. Si aparece un curso sin área, el motor agrega una fila «SUGERIDA AUTOMÁTICAMENTE (revisar)» (tomada de un código equivalente o de la materia) y lo alerta en REVISION: corrija el área si corresponde y borre la palabra SUGERIDA de la observación. Para cambiar el área de un curso, edite esta hoja y vuelva a ejecutar.'],
@@ -1208,6 +1208,11 @@ function derivarEquivalencias(inp) {
     }
     return Object.keys(refs);
   }
+  var manuales = {};
+  (inp.manuales || []).forEach(function (m) {
+    var o = normCodigo_(m.ORIGEN), v = normCodigo_(m.VIGENTE);
+    if (o && v && o !== v) manuales[o] = v;
+  });
   var aliasTraza = [];
   refCods.forEach(function (r) {
     alcanzaRef(r).forEach(function (r2) {
@@ -1218,11 +1223,20 @@ function derivarEquivalencias(inp) {
       }
     });
   });
+  // Equivalencias manuales entre dos cursos vigentes (p. ej. IOC3205 → IOC3103): se unen en un solo curso
+  var manualRef = {}, destinoManual = {};
+  Object.keys(manuales).forEach(function (o) {
+    var v = manuales[o];
+    if (REF[o] && REF[v]) { parRef[f_(o)] = f_(v); manualRef[o] = true; destinoManual[v] = true; }
+  });
   var grupoRef = {};
   refCods.forEach(function (r) { (grupoRef[f_(r)] = grupoRef[f_(r)] || []).push(r); });
   var vigenteDeRef = {};
   Object.keys(grupoRef).forEach(function (k) {
-    var g = grupoRef[k], v = mejor(g);
+    var g = grupoRef[k];
+    // Manda el destino de una equivalencia manual; si no hay, el que continúa en el plan siguiente
+    var forzados = g.filter(function (r) { return destinoManual[r] && !manualRef[r]; });
+    var v = forzados.length ? mejor(forzados) : mejor(g);
     g.forEach(function (r) { vigenteDeRef[r] = v; });
   });
 
@@ -1231,18 +1245,15 @@ function derivarEquivalencias(inp) {
   var conflictos = [];
   var asignado = {};
   refCods.forEach(function (r) {
-    if (vigenteDeRef[r] !== r) {
+    if (vigenteDeRef[r] !== r && manualRef[r]) {
+      equiv.push([r, vigenteDeRef[r], 'MANUAL', 'Hoja EQUIVALENCIAS_MANUALES (dos cursos vigentes unidos en uno)']);
+    } else if (vigenteDeRef[r] !== r) {
       equiv.push([r, vigenteDeRef[r], 'MISMO CURSO EN PLAN DE REFERENCIA',
         'Mismo título que ' + vigenteDeRef[r] + '; ' + vigenteDeRef[r] + (SIG[vigenteDeRef[r]] ? ' continúa en ' + cfg.planSiguiente : ' es el más reciente')]);
     }
     asignado[r] = vigenteDeRef[r];
   });
 
-  var manuales = {};
-  (inp.manuales || []).forEach(function (m) {
-    var o = normCodigo_(m.ORIGEN), v = normCodigo_(m.VIGENTE);
-    if (o && v) manuales[o] = v;
-  });
 
   var todos = Object.keys(aristas).concat(Object.keys(enCatalogo)).filter(function (c, i, a) { return a.indexOf(c) === i; }).sort();
   todos.forEach(function (c) {
@@ -1774,3 +1785,5 @@ function calcular(inp) {
     periodos: periodos, periodosNuevos: periodosNuevos, ultimo: ultimo, resumenMetodos: resumenMetodos
   };
 }
+
+
